@@ -1,0 +1,6 @@
+{
+  "name": "Tiny MAA",
+  "description": "A stylized 3D miniature tilt-shift airport tracker for Chennai International Airport (MAA / VOMM).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
