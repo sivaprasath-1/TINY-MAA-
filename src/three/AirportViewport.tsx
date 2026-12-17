@@ -1,15 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { SimulatedFlightState } from '../data/flightService';
+import { LiveProviderName } from '../data/flyItalyService';
 import {
   CameraPresetId,
   DioramaController,
+  FlightDataSource,
   initDioramaScene,
 } from './dioramaScene';
 
 interface AirportViewportProps {
   selectedFlightId: string | null;
   paused: boolean;
-  onFlightsUpdated: (flights: SimulatedFlightState[]) => void;
+  onFlightsUpdated: (
+    flights: SimulatedFlightState[],
+    source: FlightDataSource,
+    fallbackReason: string,
+    staleSeconds: number,
+    liveProvider: LiveProviderName,
+  ) => void;
   onSelectFlight: (id: string | null) => void;
   onControllerReady: (ctrl: DioramaController) => void;
 }
@@ -33,7 +41,8 @@ export function AirportViewport({
     if (!container) return;
 
     const ctrl = initDioramaScene(container, {
-      onFlightsUpdated: (flights) => callbacksRef.current.onFlightsUpdated(flights),
+      onFlightsUpdated: (flights, source, reason, staleSec, provider) =>
+        callbacksRef.current.onFlightsUpdated(flights, source, reason, staleSec, provider),
       onSelectFlight: (id) => callbacksRef.current.onSelectFlight(id),
       onHoverFlight: () => {},
     });
@@ -81,4 +90,4 @@ export function AirportViewport({
   );
 }
 
-export type { CameraPresetId, DioramaController };
+export type { CameraPresetId, DioramaController, FlightDataSource, LiveProviderName };

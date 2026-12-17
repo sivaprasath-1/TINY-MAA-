@@ -1,12 +1,16 @@
 import { ChevronDown, ChevronUp, Pause, Plane, Play, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { SimulatedFlightState } from '../data/flightService';
-import { CameraPresetId } from '../three/AirportViewport';
+import { CameraPresetId, FlightDataSource, LiveProviderName } from '../three/AirportViewport';
 
 interface ControlDockProps {
   activePreset: CameraPresetId;
   paused: boolean;
   flights: SimulatedFlightState[];
+  dataSource: FlightDataSource;
+  fallbackReason: string;
+  staleSeconds: number;
+  liveProvider: LiveProviderName;
   selectedFlightId: string | null;
   onSelectPreset: (preset: CameraPresetId) => void;
   onTogglePause: () => void;
@@ -24,6 +28,10 @@ export function ControlDock({
   activePreset,
   paused,
   flights,
+  dataSource,
+  fallbackReason,
+  staleSeconds,
+  liveProvider,
   selectedFlightId,
   onSelectPreset,
   onTogglePause,
@@ -79,8 +87,31 @@ export function ControlDock({
         </div>
       )}
 
-      {/* Collapse/Expand Toggle Tab */}
+      {/* Data Source Pill + Collapse/Expand Toggle Tab */}
       <div className="flex items-center gap-2">
+        <div
+          title={dataSource === 'live' ? `Connected to ${liveProvider}` : fallbackReason}
+          className={`flex max-w-[280px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tracking-wide shadow-sm shrink-0 cursor-help ${
+            dataSource === 'live'
+              ? 'border-emerald-600/25 bg-emerald-50/95 text-emerald-800'
+              : 'border-amber-600/25 bg-amber-50/95 text-amber-800'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              dataSource === 'live' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+            }`}
+          />
+          <span className="truncate">
+            {dataSource === 'live'
+              ? staleSeconds > 0
+                ? `LIVE (${liveProvider} · ${staleSeconds}s)`
+                : `LIVE (${liveProvider})`
+              : `MOCK FALLBACK: ${fallbackReason}`}
+          </span>
+        </div>
+
         <button
           type="button"
           onClick={() => setCollapsed((c) => !c)}

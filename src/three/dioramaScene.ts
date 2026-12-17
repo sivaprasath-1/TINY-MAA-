@@ -7,21 +7,19 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import {
   ATC_TOWER_POS,
-  CARGO_HUB_POS,
   ISLAND_DEPTH,
   ISLAND_THICKNESS,
   ISLAND_WIDTH,
-  RWY_07_25,
-  RWY_12_30,
-  TAXIWAYS,
-  TERMINALS,
 } from '../data/airportLayout';
+import { loadMaaGeoJson } from '../data/maaGeoJson';
 import { AirlineCode, SimulatedFlightState, getSimulatedFlights } from '../data/flightService';
+import { FlyItalyLiveTracker, LiveProviderName } from '../data/flyItalyService';
 import {
   AirlineLiveryTextures,
   AircraftRig,
   createAircraftModel,
 } from './aircraftModels';
+import { populateGeoJsonAirport } from './geoJsonBuilder';
 import {
   createApronLightPoles,
   createGroundVehicles,
@@ -139,31 +137,6 @@ function createRooftopSignTexture(text: string, bgHex: string, fgHex: string): T
   return tex;
 }
 
-function addContactShadow(
-  parent: THREE.Object3D,
-  tex: THREE.Texture,
-  x: number,
-  z: number,
-  w: number,
-  d: number,
-  rotY = 0,
-  opacity = 0.42,
-) {
-  const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(w, d),
-    new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      opacity,
-      depthWrite: false,
-    }),
-  );
-  m.rotation.x = -Math.PI / 2;
-  m.rotation.z = rotY;
-  m.position.set(x, 0.012, z);
-  parent.add(m);
-}
-
 export interface DioramaController {
   setSelectedFlight: (id: string | null) => void;
   setPaused: (paused: boolean) => void;
@@ -172,8 +145,16 @@ export interface DioramaController {
   dispose: () => void;
 }
 
+export type FlightDataSource = 'live' | 'mock';
+
 export interface DioramaCallbacks {
-  onFlightsUpdated: (flights: SimulatedFlightState[]) => void;
+  onFlightsUpdated: (
+    flights: SimulatedFlightState[],
+    source: FlightDataSource,
+    fallbackReason: string,
+    staleSeconds: number,
+    liveProvider: LiveProviderName,
+  ) => void;
   onSelectFlight: (id: string | null) => void;
   onHoverFlight: (id: string | null) => void;
 }
@@ -198,7 +179,7 @@ export function initDioramaScene(
   const scene = new THREE.Scene();
   const skyColor = new THREE.Color(0xd7e7f5);
   scene.background = skyColor;
-  scene.fog = new THREE.FogExp2(0xd7e7f5, 0.0017);
+  scene.fog = new THREE.FogExp2(0xd7e7f5, 0.0024);
 
   const camera = new THREE.PerspectiveCamera(24, width / height, 2, 640);
   camera.position.copy(CAMERA_PRESETS.overview.pos);
@@ -212,7 +193,7 @@ export function initDioramaScene(
   renderer.setPixelRatio(pixelRatio);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
+  renderer.toneMappingExposure = 0.95;
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
@@ -221,30 +202,30 @@ export function initDioramaScene(
 
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.85;
+  scene.environmentIntensity = 0.68;
   pmremGenerator.dispose();
 
-  // Warm golden-afternoon daylight + cool sky/ground HemisphereLight
-  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x9b7e61, 0.72);
+  // Warm golden-afternoon sunlight + subdued sky/ground HemisphereLight for crisp shadows
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x6e5a47, 0.42);
   hemiLight.position.set(0, 65, 0);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xffedd5, 2.2);
-  sunLight.position.set(78, 72, 54);
+  const sunLight = new THREE.DirectionalLight(0xfff1dc, 2.55);
+  sunLight.position.set(74, 68, 52);
   sunLight.castShadow = !isSoftwareGl;
   sunLight.shadow.mapSize.width = 4096;
   sunLight.shadow.mapSize.height = 4096;
   sunLight.shadow.camera.near = 20;
-  sunLight.shadow.camera.far = 260;
-  sunLight.shadow.camera.left = -88;
-  sunLight.shadow.camera.right = 88;
-  sunLight.shadow.camera.top = 74;
-  sunLight.shadow.camera.bottom = -74;
-  sunLight.shadow.bias = -0.00035;
-  sunLight.shadow.normalBias = 0.018;
+  sunLight.shadow.camera.far = 250;
+  sunLight.shadow.camera.left = -78;
+  sunLight.shadow.camera.right = 78;
+  sunLight.shadow.camera.top = 64;
+  sunLight.shadow.camera.bottom = -64;
+  sunLight.shadow.bias = -0.00028;
+  sunLight.shadow.normalBias = 0.015;
   scene.add(sunLight);
 
-  const rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.58);
+  const rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.44);
   rimLight.position.set(-72, 42, -58);
   scene.add(rimLight);
 
@@ -306,8 +287,9 @@ export function initDioramaScene(
 
   const topSatelliteMat = new THREE.MeshStandardMaterial({
     map: satelliteTex,
-    roughness: 0.88,
-    metalness: 0.02,
+    roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.35,
   });
   const sideMat = new THREE.MeshStandardMaterial({
     map: plinthSideTex,
@@ -334,88 +316,10 @@ export function initDioramaScene(
   rimMesh.position.y = -ISLAND_THICKNESS + 0.5;
   islandGroup.add(rimMesh);
 
-  // --- ALIGNED 3D TAXIWAY YELLOW CENTERLINES OVER SATELLITE PAVEMENT ---
+  // --- GEOJSON-DRIVEN 3D RUNWAYS (07/25 & 12/30), TAXIWAYS, TERMINALS & HANGARS ---
   const taxiCenterTexBase = createTaxiwayCenterlineTexture(maxAnisotropy);
-  disposables.push(taxiCenterTexBase);
-
-  for (const seg of TAXIWAYS) {
-    const [x1, z1] = seg.points[0];
-    const [x2, z2] = seg.points[1];
-    const dx = x2 - x1;
-    const dz = z2 - z1;
-    const len = Math.hypot(dx, dz);
-    const angle = Math.atan2(-dz, dx);
-
-    const map = taxiCenterTexBase.clone();
-    map.repeat.set(Math.max(1, len / 8), 1);
-    map.needsUpdate = true;
-    disposables.push(map);
-
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(len, seg.width),
-      new THREE.MeshBasicMaterial({
-        map,
-        transparent: true,
-        opacity: 0.9,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      }),
-    );
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.rotation.z = angle;
-    mesh.position.set((x1 + x2) / 2, 0.025, (z1 + z2) / 2);
-    islandGroup.add(mesh);
-  }
-
-  // --- ALIGNED 3D RUNWAYS (12/30 and 07/25) DIRECTLY ON TOP OF SATELLITE RUNWAYS ---
   const rwy1230Tex = createRunwayTextures('12', '30', maxAnisotropy);
   const rwy0725Tex = createRunwayTextures('07', '25', maxAnisotropy);
-  disposables.push(
-    rwy1230Tex.map,
-    rwy1230Tex.roughnessMap,
-    rwy0725Tex.map,
-    rwy0725Tex.roughnessMap,
-  );
-
-  const rwy1230Mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(RWY_12_30.length, RWY_12_30.width),
-    new THREE.MeshStandardMaterial({
-      map: rwy1230Tex.map,
-      roughnessMap: rwy1230Tex.roughnessMap,
-      roughness: 1.0,
-      metalness: 0.08,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
-    }),
-  );
-  rwy1230Mesh.rotation.x = -Math.PI / 2;
-  rwy1230Mesh.rotation.z = RWY_12_30.angle;
-  rwy1230Mesh.position.set(RWY_12_30.centerX, 0.032, RWY_12_30.centerZ);
-  rwy1230Mesh.receiveShadow = true;
-  islandGroup.add(rwy1230Mesh);
-
-  const rwy0725Mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(RWY_07_25.length, RWY_07_25.width),
-    new THREE.MeshStandardMaterial({
-      map: rwy0725Tex.map,
-      roughnessMap: rwy0725Tex.roughnessMap,
-      roughness: 1.0,
-      metalness: 0.08,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    }),
-  );
-  rwy0725Mesh.rotation.x = -Math.PI / 2;
-  rwy0725Mesh.rotation.z = RWY_07_25.angle;
-  rwy0725Mesh.position.set(RWY_07_25.centerX, 0.044, RWY_07_25.centerZ);
-  rwy0725Mesh.receiveShadow = true;
-  islandGroup.add(rwy0725Mesh);
-
-  // Runway 07/25 Edge Lights (aligned along angled runway edges)
   const edgeLightGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.16, 6);
   const edgeLightMat = new THREE.MeshStandardMaterial({
     color: 0xfef08a,
@@ -423,42 +327,25 @@ export function initDioramaScene(
     emissiveIntensity: 1.15,
     roughness: 0.3,
   });
-  const dirX = Math.cos(RWY_07_25.angle);
-  const dirZ = -Math.sin(RWY_07_25.angle);
-  const perpX = -dirZ;
-  const perpZ = dirX;
-  const halfRwyW = RWY_07_25.width / 2 + 0.25;
+  disposables.push(
+    taxiCenterTexBase,
+    rwy1230Tex.map,
+    rwy1230Tex.roughnessMap,
+    rwy0725Tex.map,
+    rwy0725Tex.roughnessMap,
+    edgeLightGeo,
+    edgeLightMat,
+  );
 
-  const rwyLightCoords: Array<[number, number]> = [];
-  for (let d = 3; d <= RWY_07_25.length - 3; d += 5.5) {
-    const cx = RWY_07_25.x1 + dirX * d;
-    const cz = RWY_07_25.z1 + dirZ * d;
-    rwyLightCoords.push([cx + perpX * halfRwyW, cz + perpZ * halfRwyW]);
-    rwyLightCoords.push([cx - perpX * halfRwyW, cz - perpZ * halfRwyW]);
-  }
-  const edgeLights = new THREE.InstancedMesh(edgeLightGeo, edgeLightMat, rwyLightCoords.length);
-  const dummy = new THREE.Object3D();
-  rwyLightCoords.forEach(([lx, lz], i) => {
-    dummy.position.set(lx, 0.08, lz);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.setScalar(1);
-    dummy.updateMatrix();
-    edgeLights.setMatrixAt(i, dummy.matrix);
-  });
-  edgeLights.instanceMatrix.needsUpdate = true;
-  edgeLights.computeBoundingSphere();
-  islandGroup.add(edgeLights);
-
-  // --- ALIGNED 3D TERMINALS (T1, T4, T2) ---
   const limestoneWallMat = new THREE.MeshStandardMaterial({
-    color: 0xf0ebe1,
-    roughness: 0.68,
+    color: 0xe5dfd5,
+    roughness: 0.78,
     metalness: 0.04,
   });
   const brushedMetalRoofMat = new THREE.MeshStandardMaterial({
-    color: 0xd8dee6,
-    roughness: 0.28,
-    metalness: 0.62,
+    color: 0xc5cdd6,
+    roughness: 0.34,
+    metalness: 0.58,
   });
   const darkSlateMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
@@ -466,227 +353,109 @@ export function initDioramaScene(
     metalness: 0.35,
   });
   const copperAccentMat = new THREE.MeshStandardMaterial({
-    color: 0xc26d3d,
-    roughness: 0.28,
-    metalness: 0.62,
+    color: 0x8c5e47,
+    roughness: 0.36,
+    metalness: 0.55,
+  });
+  const cargoRoofMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    roughness: 0.42,
+    metalness: 0.5,
   });
   const curtainGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x56a8d6,
-    roughness: 0.06,
-    metalness: 0.15,
+    color: 0x4b8fb8,
+    roughness: 0.08,
+    metalness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
+    clearcoatRoughness: 0.08,
     ior: 1.52,
-    reflectivity: 0.92,
-    envMapIntensity: 1.45,
+    reflectivity: 0.9,
+    envMapIntensity: 1.35,
   });
   const mullionMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
     roughness: 0.32,
     metalness: 0.78,
   });
-  const bridgeBodyMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.38,
-    metalness: 0.42,
-  });
-
-  for (const term of TERMINALS) {
-    const tGroup = new THREE.Group();
-    tGroup.position.set(term.x, 0, term.z);
-    tGroup.rotation.y = term.yawRad;
-    islandGroup.add(tGroup);
-
-    addContactShadow(
-      islandGroup,
-      shadowTex,
-      term.x,
-      term.z,
-      term.width + 3.5,
-      term.depth + 3.5,
-      term.yawRad,
-      0.38,
-    );
-
-    const baseH = term.height * 0.78;
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(term.width, baseH, term.depth),
-      limestoneWallMat,
-    );
-    base.position.y = baseH / 2;
-    base.castShadow = true;
-    base.receiveShadow = true;
-    tGroup.add(base);
-
-    // Physical tinted glass curtain wall + aluminum mullions facing NW apron (-localZ)
-    const glassH = term.height * 0.62;
-    const facade = new THREE.Mesh(
-      new THREE.BoxGeometry(term.width - 0.4, glassH, 0.2),
-      curtainGlassMat,
-    );
-    facade.position.set(0, glassH / 2 + 0.22, -term.depth / 2 - 0.03);
-    tGroup.add(facade);
-
-    for (let mx = -term.width / 2 + 0.8; mx <= term.width / 2 - 0.8; mx += 1.4) {
-      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, glassH + 0.06, 0.26), mullionMat);
-      mullion.position.set(mx, glassH / 2 + 0.22, -term.depth / 2 - 0.04);
-      tGroup.add(mullion);
-    }
-
-    if (term.id === 'T2') {
-      // Undulating metallic wing canopy for Terminal 2
-      const roofShape = new THREE.Shape();
-      roofShape.moveTo(-term.depth / 2 - 0.7, 0);
-      roofShape.quadraticCurveTo(0, 1.35, term.depth / 2 + 0.8, 0.25);
-      roofShape.lineTo(term.depth / 2 + 0.8, -0.25);
-      roofShape.quadraticCurveTo(0, 0.85, -term.depth / 2 - 0.7, -0.3);
-      roofShape.closePath();
-
-      const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-        depth: term.width + 0.9,
-        bevelEnabled: true,
-        bevelThickness: 0.1,
-        bevelSize: 0.1,
-        bevelSegments: 2,
-      });
-      roofGeo.rotateY(Math.PI / 2);
-      roofGeo.translate(-(term.width + 0.9) / 2, baseH, 0);
-
-      const t2Roof = new THREE.Mesh(roofGeo, brushedMetalRoofMat);
-      t2Roof.castShadow = true;
-      t2Roof.receiveShadow = true;
-      tGroup.add(t2Roof);
-
-      for (let rx = -term.width * 0.44; rx <= term.width * 0.44; rx += 2.2) {
-        const rib = new THREE.Mesh(
-          new THREE.BoxGeometry(0.2, 0.18, term.depth + 1.4),
-          copperAccentMat,
-        );
-        rib.position.set(rx, term.height * 0.98, 0);
-        rib.castShadow = true;
-        tGroup.add(rib);
-      }
-    } else {
-      const roofCap = new THREE.Mesh(
-        new THREE.BoxGeometry(term.width + 0.7, 0.35, term.depth + 0.8),
-        term.id === 'T4' ? copperAccentMat : brushedMetalRoofMat,
-      );
-      roofCap.position.y = baseH + 0.18;
-      roofCap.castShadow = true;
-      roofCap.receiveShadow = true;
-      tGroup.add(roofCap);
-
-      for (let rx = -term.width / 2 + 0.6; rx <= term.width / 2 - 0.6; rx += 1.5) {
-        const seam = new THREE.Mesh(
-          new THREE.BoxGeometry(0.1, 0.1, term.depth + 0.75),
-          darkSlateMat,
-        );
-        seam.position.set(rx, baseH + 0.38, 0);
-        tGroup.add(seam);
-      }
-
-      for (const hx of [-term.width * 0.25, term.width * 0.25]) {
-        const hvacBox = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.45, 1.3), brushedMetalRoofMat);
-        hvacBox.position.set(hx, baseH + 0.56, 0.4);
-        hvacBox.castShadow = true;
-        tGroup.add(hvacBox);
-
-        for (const fx of [-0.35, 0.35]) {
-          const fanRing = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.24, 0.24, 0.08, 12),
-            darkSlateMat,
-          );
-          fanRing.position.set(hx + fx, baseH + 0.82, 0.4);
-          tGroup.add(fanRing);
-        }
-      }
-    }
-
-    // Rooftop Terminal Label Plaque
-    const signTex = createRooftopSignTexture(
-      term.id,
-      term.id === 'T2' ? '#0f172a' : '#1e293b',
-      term.id === 'T2' ? '#fbbf24' : '#f8fafc',
-    );
-    disposables.push(signTex);
-    const signPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.2, 0.85),
-      new THREE.MeshBasicMaterial({ map: signTex }),
-    );
-    signPlate.rotation.x = -Math.PI / 2;
-    signPlate.position.set(0, term.id === 'T2' ? term.height * 1.07 : baseH + 0.42, -0.5);
-    tGroup.add(signPlate);
-
-    // Articulated Jetbridges extending NW (-localZ) toward parked aircraft
-    for (const bx of term.bridgeOffsetsX) {
-      const rotunda = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 1.6, 12), darkSlateMat);
-      rotunda.position.set(bx, 0.8, -term.depth / 2 - 0.5);
-      rotunda.castShadow = true;
-      tGroup.add(rotunda);
-
-      const innerSpan = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.52, 2.6), bridgeBodyMat);
-      innerSpan.position.set(bx, 1.25, -term.depth / 2 - 1.8);
-      innerSpan.castShadow = true;
-      tGroup.add(innerSpan);
-
-      const bridgeWindow = new THREE.Mesh(
-        new THREE.BoxGeometry(0.58, 0.2, 2.0),
-        curtainGlassMat,
-      );
-      bridgeWindow.position.set(bx, 1.3, -term.depth / 2 - 1.8);
-      tGroup.add(bridgeWindow);
-
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 1.15, 8), mullionMat);
-      strut.position.set(bx, 0.58, -term.depth / 2 - 2.9);
-      strut.castShadow = true;
-      tGroup.add(strut);
-    }
-  }
-
-  // --- ALIGNED CARGO HUB (SE of RWY 07/25) ---
-  const cargoGroup = new THREE.Group();
-  cargoGroup.position.set(CARGO_HUB_POS.x, 0, CARGO_HUB_POS.z);
-  cargoGroup.rotation.y = CARGO_HUB_POS.yawRad;
-  islandGroup.add(cargoGroup);
-  addContactShadow(
-    islandGroup,
-    shadowTex,
-    CARGO_HUB_POS.x,
-    CARGO_HUB_POS.z,
-    11,
-    6.5,
-    CARGO_HUB_POS.yawRad,
-    0.38,
+  disposables.push(
+    limestoneWallMat,
+    brushedMetalRoofMat,
+    darkSlateMat,
+    copperAccentMat,
+    cargoRoofMat,
+    curtainGlassMat,
+    mullionMat,
   );
 
-  const cargoHangar = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.2, 4.4), limestoneWallMat);
-  cargoHangar.position.y = 1.1;
-  cargoHangar.castShadow = true;
-  cargoHangar.receiveShadow = true;
-  cargoGroup.add(cargoHangar);
-
-  const cargoRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(9.6, 0.34, 4.8),
-    new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.36, metalness: 0.45 }),
-  );
-  cargoRoof.position.y = 2.35;
-  cargoRoof.castShadow = true;
-  cargoGroup.add(cargoRoof);
+  const geoLayoutGroup = new THREE.Group();
+  islandGroup.add(geoLayoutGroup);
 
   // --- ALIGNED MAA ATC CONTROL TOWER (Central Apron Junction) ---
   const towerGroup = new THREE.Group();
   towerGroup.position.set(ATC_TOWER_POS.x, 0, ATC_TOWER_POS.z);
   islandGroup.add(towerGroup);
-  addContactShadow(islandGroup, shadowTex, ATC_TOWER_POS.x, ATC_TOWER_POS.z, 7.5, 7.5, 0, 0.5);
+  const towerShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.5, 7.5),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+    }),
+  );
+  towerShadow.rotation.x = -Math.PI / 2;
+  towerShadow.position.set(ATC_TOWER_POS.x, 0.012, ATC_TOWER_POS.z);
+  islandGroup.add(towerShadow);
+
+  // Load real OSM GeoJSON layout and populate aligned runways, taxiways, terminals, hangars, and tower
+  loadMaaGeoJson('/data/maa_layout.geojson')
+    .then((geoData) => {
+      if (disposed) return;
+      populateGeoJsonAirport(
+        geoLayoutGroup,
+        geoData,
+        {
+          limestoneWallMat,
+          brushedMetalRoofMat,
+          darkSlateMat,
+          copperAccentMat,
+          cargoRoofMat,
+          curtainGlassMat,
+          edgeLightGeo,
+          edgeLightMat,
+          taxiCenterTexBase,
+          rwy1230Tex,
+          rwy0725Tex,
+          createSignTexture: createRooftopSignTexture,
+        },
+        disposables,
+      );
+      if (geoData.tower) {
+        const [tx, tz] = geoData.tower.centroid;
+        towerGroup.position.set(tx, 0, tz);
+        towerShadow.position.set(tx, 0.012, tz);
+      }
+    })
+    .catch((err) => {
+      console.error('Failed to load /data/maa_layout.geojson:', err);
+    });
 
   const atcBase = new THREE.Mesh(
     new THREE.BoxGeometry(4.2, 1.5, 3.4),
-    new THREE.MeshStandardMaterial({ color: 0xc85a3a, roughness: 0.65 }),
+    limestoneWallMat,
   );
   atcBase.position.y = 0.75;
   atcBase.castShadow = true;
   atcBase.receiveShadow = true;
   towerGroup.add(atcBase);
+
+  const atcBaseTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(4.35, 0.22, 3.55),
+    darkSlateMat,
+  );
+  atcBaseTrim.position.y = 1.52;
+  atcBaseTrim.castShadow = true;
+  towerGroup.add(atcBaseTrim);
 
   const shaftProfile = [
     new THREE.Vector2(1.0, 0),
@@ -794,6 +563,29 @@ export function initDioramaScene(
     });
   }
 
+  // Soft perimeter mist ring hugging the outer edges & corners of the satellite plane
+  const edgeMistCount = 24;
+  for (let i = 0; i < edgeMistCount; i++) {
+    const a = (i / edgeMistCount) * Math.PI * 2;
+    const ex = Math.cos(a) * (ISLAND_WIDTH * 0.51);
+    const ez = Math.sin(a) * (ISLAND_DEPTH * 0.51);
+    const ey = 0.14 + (i % 3) * 0.18;
+    const mat = new THREE.MeshBasicMaterial({
+      map: mistTex,
+      transparent: true,
+      opacity: 0.34 + (i % 2) * 0.1,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    disposables.push(mat);
+
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(34, 24), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.rotation.z = a + Math.PI / 2;
+    mesh.position.set(ex, ey, ez);
+    mistGroup.add(mesh);
+  }
+
   // --- AIRCRAFT FLEET WITH CACHED AIRLINE LIVERY TEXTURES ---
   const liveryCache = new Map<AirlineCode, AirlineLiveryTextures>();
   for (const code of ['IGO', 'AIC', 'BDA', 'UAE', 'LLR'] as AirlineCode[]) {
@@ -808,12 +600,36 @@ export function initDioramaScene(
   const aircraftRootGroup = new THREE.Group();
   scene.add(aircraftRootGroup);
 
-  for (const f of initialFlights) {
-    const livery = liveryCache.get(f.fr24.painted_as)!;
-    const rig = createAircraftModel(f.id, f.modelType, f.fr24.painted_as, shadowTex, livery);
-    aircraftMap.set(f.id, rig);
-    aircraftRootGroup.add(rig.root);
+  const liveTracker = new FlyItalyLiveTracker();
+  liveTracker.start();
+
+  function syncAircraftRigs(flights: SimulatedFlightState[]) {
+    const activeIds = new Set<string>();
+    for (const f of flights) {
+      activeIds.add(f.id);
+      if (!aircraftMap.has(f.id)) {
+        const livery = liveryCache.get(f.fr24.painted_as) ?? liveryCache.get('IGO')!;
+        const rig = createAircraftModel(f.id, f.modelType, f.fr24.painted_as, shadowTex, livery);
+        aircraftMap.set(f.id, rig);
+        aircraftRootGroup.add(rig.root);
+      }
+    }
+    for (const [id, rig] of aircraftMap.entries()) {
+      if (!activeIds.has(id)) {
+        aircraftRootGroup.remove(rig.root);
+        aircraftMap.delete(id);
+      }
+    }
   }
+
+  function getActiveFlights(nowMs: number): SimulatedFlightState[] {
+    if (liveTracker.hasLiveFlights()) {
+      return liveTracker.getInterpolatedFlights(nowMs);
+    }
+    return getSimulatedFlights(simTime);
+  }
+
+  syncAircraftRigs(initialFlights);
 
   // --- INTERACTION & RAYCASTING ---
   const raycaster = new THREE.Raycaster();
@@ -940,7 +756,8 @@ export function initDioramaScene(
       m.mesh.position.y = m.baseY + Math.sin(simTime * 0.35 + m.bobOffset) * 0.32;
     }
 
-    const flights = getSimulatedFlights(simTime);
+    const flights = getActiveFlights(now);
+    syncAircraftRigs(flights);
     for (const flight of flights) {
       const rig = aircraftMap.get(flight.id);
       if (!rig) continue;
@@ -1018,7 +835,13 @@ export function initDioramaScene(
 
     if (now - lastUiNotify >= 100) {
       lastUiNotify = now;
-      callbacks.onFlightsUpdated(flights);
+      callbacks.onFlightsUpdated(
+        flights,
+        liveTracker.hasLiveFlights() ? 'live' : 'mock',
+        liveTracker.getFallbackReason(),
+        liveTracker.getStaleSeconds(),
+        liveTracker.getLiveProvider(),
+      );
     }
 
     if (isSoftwareGl) {
@@ -1028,7 +851,13 @@ export function initDioramaScene(
     }
   }
 
-  callbacks.onFlightsUpdated(initialFlights);
+  callbacks.onFlightsUpdated(
+    initialFlights,
+    'mock',
+    liveTracker.getFallbackReason(),
+    0,
+    liveTracker.getLiveProvider(),
+  );
   tick();
 
   const handleResize = () => {
@@ -1065,7 +894,7 @@ export function initDioramaScene(
       selectedId = id;
       followFlightId = id;
       applySelectionVisuals();
-      const currentFlights = getSimulatedFlights(simTime);
+      const currentFlights = getActiveFlights(performance.now());
       const targetFlight = currentFlights.find((f) => f.id === id);
       if (targetFlight) {
         activeOrbitTarget = new THREE.Vector3(targetFlight.x, targetFlight.y * 0.4, targetFlight.z);
@@ -1078,6 +907,7 @@ export function initDioramaScene(
     },
     dispose: () => {
       disposed = true;
+      liveTracker.dispose();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);

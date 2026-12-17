@@ -6,14 +6,37 @@ import {
   AirportViewport,
   CameraPresetId,
   DioramaController,
+  FlightDataSource,
+  LiveProviderName,
 } from './three/AirportViewport';
 
 export default function App() {
   const controllerRef = useRef<DioramaController | null>(null);
   const [flights, setFlights] = useState<SimulatedFlightState[]>([]);
+  const [dataSource, setDataSource] = useState<FlightDataSource>('mock');
+  const [fallbackReason, setFallbackReason] = useState<string>('Connecting to live ADS-B feeds…');
+  const [staleSeconds, setStaleSeconds] = useState<number>(0);
+  const [liveProvider, setLiveProvider] = useState<LiveProviderName>('FlyItalyADSB');
   const [selectedFlightId, setSelectedFlightId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [activePreset, setActivePreset] = useState<CameraPresetId>('overview');
+
+  const handleFlightsUpdated = useCallback(
+    (
+      nextFlights: SimulatedFlightState[],
+      source: FlightDataSource,
+      reason: string,
+      staleSec: number,
+      provider: LiveProviderName,
+    ) => {
+      setFlights(nextFlights);
+      setDataSource(source);
+      setFallbackReason(reason);
+      setStaleSeconds(staleSec);
+      setLiveProvider(provider);
+    },
+    [],
+  );
 
   const selectedFlight = useMemo(
     () => flights.find((f) => f.id === selectedFlightId) ?? null,
@@ -40,7 +63,7 @@ export default function App() {
       <AirportViewport
         selectedFlightId={selectedFlightId}
         paused={paused}
-        onFlightsUpdated={setFlights}
+        onFlightsUpdated={handleFlightsUpdated}
         onSelectFlight={setSelectedFlightId}
         onControllerReady={handleControllerReady}
       />
@@ -71,6 +94,10 @@ export default function App() {
         activePreset={activePreset}
         paused={paused}
         flights={flights}
+        dataSource={dataSource}
+        fallbackReason={fallbackReason}
+        staleSeconds={staleSeconds}
+        liveProvider={liveProvider}
         selectedFlightId={selectedFlightId}
         onSelectPreset={handleSelectPreset}
         onTogglePause={() => setPaused((p) => !p)}

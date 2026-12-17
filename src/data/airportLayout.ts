@@ -64,12 +64,12 @@ export function worldYawToTrack(yawRad: number): number {
   return Math.round((deg + 360) % 360);
 }
 
-// --- RUNWAY 07/25 (Aligned directly to satellite asphalt strip) ---
-const [r07x1, r07z1] = uvToWorld(0.036, 0.778);
-const [r07x2, r07z2] = uvToWorld(0.848, 0.400);
+// --- RUNWAY 07/25 (Aligned directly to GeoJSON + satellite asphalt strip) ---
+const [r07x1, r07z1] = uvToWorld(0.0344, 0.7731);
+const [r07x2, r07z2] = uvToWorld(0.856, 0.4113);
 const r07dx = r07x2 - r07x1;
 const r07dz = r07z2 - r07z1;
-export const RWY_07_25_ANGLE = Math.atan2(-r07dz, r07dx); // ~ +0.367 rad (+21 deg ENE)
+export const RWY_07_25_ANGLE = Math.atan2(-r07dz, r07dx);
 
 export const RWY_07_25 = {
   x1: r07x1,
@@ -83,9 +83,9 @@ export const RWY_07_25 = {
   angle: RWY_07_25_ANGLE,
 };
 
-// --- RUNWAY 12/30 (Aligned directly to satellite NW-SE runway) ---
-const [r12x1, r12z1] = uvToWorld(0.114, 0.082);
-const [r12x2, r12z2] = uvToWorld(0.742, 0.448);
+// --- RUNWAY 12/30 (Aligned directly to GeoJSON + satellite NW-SE runway) ---
+const [r12x1, r12z1] = uvToWorld(0.1174, 0.0766);
+const [r12x2, r12z2] = uvToWorld(0.7322, 0.447);
 const r12dx = r12x2 - r12x1;
 const r12dz = r12z2 - r12z1;
 export const RWY_12_30_ANGLE = Math.atan2(-r12dz, r12dx); // ~ -0.449 rad (-25.7 deg ESE)
